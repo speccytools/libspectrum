@@ -33,6 +33,7 @@ libspectrum_la_SOURCES = bzip2.c \
 			 csw_write.c \
 			 dck.c \
 			 file.c \
+			 filesystem.c \
 			 ide.c \
 			 libspectrum.c \
                          memory.c \
@@ -47,6 +48,7 @@ libspectrum_la_SOURCES = bzip2.c \
 			 pzx_write_validate.c \
 			 rzx.c \
 			 sna.c \
+			 ezx.c \
 			 snp.c \
 			 dsnap.c \
 			 snapshot.c \
@@ -72,11 +74,7 @@ libspectrum_la_SOURCES = bzip2.c \
 			 z80em.c \
 			 zxs.c
 
-libspectrum_la_SOURCES += wav.c
-
-if WAV_INTERNAL_PCM
-libspectrum_la_SOURCES += wav_pcm.c
-endif
+libspectrum_la_SOURCES += wav.c wav_pcm.c wav_write.c
 
 if WAV_INTERNAL_MACOS
 libspectrum_la_SOURCES += wav_macos.c
@@ -93,12 +91,12 @@ endif
 ## The rules of thumb, when dealing with these values are:
 ## * Increase the current value whenever an interface has been added, removed or
 ##   changed.
-## * Always increase the revision value.
+## * Increase the revision value if current is unchanged; otherwise reset it to 0.
 ## * Increase the age value only if the changes made to the ABI are backward
 ##   compatible.
-libspectrum_la_LDFLAGS = -version-info 22:0:1 -no-undefined @WINDRES_LDFLAGS@ @WAV_BACKEND_LDFLAGS@
+libspectrum_la_LDFLAGS = -version-info 23:0:2 -no-undefined @WINDRES_LDFLAGS@ @WAV_BACKEND_LDFLAGS@
 
-libspectrum_la_LIBADD = @WAV_BACKEND_LIBADD@ @GLIB_LIBS@ @ICONV_LIBS@ -lm
+libspectrum_la_LIBADD = @WAV_BACKEND_LIBADD@ @FILESYSTEM_LIBADD@ @GLIB_LIBS@ @ICONV_LIBS@ -lm
 
 libspectrum_la_DEPENDENCIES = @WINDRES_OBJ@
 
@@ -108,6 +106,7 @@ nodist_include_HEADERS = libspectrum.h
 noinst_HEADERS = internals.h \
 			 pzx_internals.h \
 			 pzx_write_internal.h \
+			 wav_format.h \
 			 wav_internals.h \
 			 zip.h
 

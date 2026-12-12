@@ -36,130 +36,63 @@ on:
 
 jobs:
   build:
-    name: Build & Test
+    name: Build & Test (MSYS2 MINGW32)
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
-        shell: bash.exe --login --norc -eo pipefail -o igncr '{0}'
+        shell: msys2 {0}
         working-directory: ${{ inputs.path || '.' }}
     env:
-      CYGWIN_NOWINPATH: 1
-      
-      # Custom build libraries
-      CPPFLAGS: "-I/usr/local/i686-w64-mingw32/include"
-      LDFLAGS: "-L/usr/local/i686-w64-mingw32/lib"
-      PKG_CONFIG_LIBDIR: "/usr/local/i686-w64-mingw32/lib/pkgconfig:/usr/i686-w64-mingw32/sys-root/mingw/lib/pkgconfig"
-      # Small help when copying dlls
-      CYGWIN_LIBDIR: "/usr/i686-w64-mingw32/sys-root/mingw/bin/"
-      
-      # Support push and call triggers, set env.variables
-      LIBSPECTRUM_REPO: ${{ vars.LIBSPECTRUM_REPO || '' }}
-      LIBSPECTRUM_BRANCH: ${{ inputs.branch || '' }}
-      LIBSPECTRUM_PATH: ${{ inputs.path || '.' }}
+      CPPFLAGS: -I/opt/fuse/include
+      LDFLAGS: -L/opt/fuse/lib
 
     steps:
-      - name: (1) Prepare environment
-        run: |
-          cd ${GITHUB_WORKSPACE}
-          
-          echo "Adjust autocrlf in git.."
-          git config --global core.autocrlf input
-          
-          echo "Libspectrum repo: $LIBSPECTRUM_REPO"
-          echo "Libspectrum branch: $LIBSPECTRUM_BRANCH"
-          echo "Libspectrum path: $LIBSPECTRUM_PATH"
-          
-          echo "Use lib zlib: ${{ inputs.use_zlib && 'yes' || 'no' }}"
-          echo "Use lib bzip2: ${{ inputs.use_bzip2 && 'yes' || 'no' }}"
-          echo "Use lib libgcrypt: ${{ inputs.use_libgcrypt && 'yes' || 'no' }}"
-
-      - name: (2) Check out repository code
+      - name: Check out repository code
         uses: actions/checkout@v7
         with:
-          repository: ${{ env.LIBSPECTRUM_REPO }}
-          ref: ${{ env.LIBSPECTRUM_BRANCH }}
-          path: ${{ env.LIBSPECTRUM_PATH }}
+          repository: ${{ vars.LIBSPECTRUM_REPO || '' }}
+          ref: ${{ inputs.branch || '' }}
+          path: ${{ inputs.path || '.' }}
+          persist-credentials: false
 
-      - name: (2b) Resolve Cygwin package cache path
-        id: cygwin-cache-path
-        shell: pwsh
-        run: |
-          # Match cygwin-install-action's default drive selection.
-          $volume = if (Test-Path -LiteralPath 'D:\') { 'D:' } else { 'C:' }
-          "path=$volume\cygwin-packages" >> $env:GITHUB_OUTPUT
-
-      - name: (3) Restore Cygwin packages
-        id: cygwin-cache-load
-        uses: actions/cache/restore@v6
+      - name: Install MSYS2 build tools and native 32-bit dependencies
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2
         with:
-          path: ${{ steps.cygwin-cache-path.outputs.path }}
-          key: cygwin-packages-libspectrum-${{ hashFiles('.github/workflows/build_windows_sub.yml') }}
-          restore-keys: |
-            cygwin-packages-libspectrum-
+          msystem: MINGW32
+          update: true
+          cache: true
+          install: >-
+            autoconf-wrapper automake-wrapper libtool make git curl
+            mingw-w64-i686-gcc mingw-w64-i686-pkgconf
+            mingw-w64-i686-bzip2 mingw-w64-i686-zlib
 
-      - name: (4) Install Cygwin (32 bit) with libs
-        id: cygwin-install
-        uses: cygwin/cygwin-install-action@711d29f3da23c9f4a1798e369a6f01198c13b11a # v6
+      - name: Cache pinned cryptographic package downloads
+        if: ${{ inputs.use_libgcrypt }}
+        uses: actions/cache@v6
         with:
-          platform: x86
-          packages: |
-            autoconf \
-            automake \
-            bison \
-            flex \
-            gcc-core \
-            gcc-g++ \
-            gettext-devel \
-            libtool \
-            make \
-            mingw64-i686-bzip2 \
-            mingw64-i686-gcc-core \
-            mingw64-i686-gcc-g++ \
-            mingw64-i686-libgcrypt \
-            mingw64-i686-libgpg-error \
-            mingw64-i686-libpng \
-            mingw64-i686-win-iconv \
-            mingw64-i686-winpthread \
-            mingw64-i686-zlib \
-            pkg-config
-        # All libs are always installed to have just one cache key
-            
-      - name: (5) Save Cygwin packages
-        id: cygwin-cache-save
-        if: steps.cygwin-cache-load.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ steps.cygwin-install.outputs.package-cache }}
-          key: cygwin-packages-libspectrum-${{ hashFiles('.github/workflows/build_windows_sub.yml') }}
+          path: ${{ runner.temp }}/fuse-mingw32-crypto
+          key: msys2-mingw32-crypto-v1-${{ hashFiles('**/.github/scripts/windows-mingw32-crypto.sha256') }}
 
-      - name: (6) Autogen.sh
+      - name: Install pinned MSYS2 cryptographic libraries
+        if: ${{ inputs.use_libgcrypt }}
         run: |
-          cd ${GITHUB_WORKSPACE}
-          
-          echo "Running autogen.sh .."
-          ./autogen.sh
+          cache="$(cygpath -u "$RUNNER_TEMP")/fuse-mingw32-crypto"
+          bash .github/scripts/install_windows_crypto.sh "$cache"
 
-      - name: (7) Configure for Windows (fake glib)
-        run: |
-          cd ${GITHUB_WORKSPACE}
-          
-          echo "Running configure .."
-          ./configure \
-          --build=i686-pc-cygwin \
-          --host=i686-w64-mingw32 \
-          --prefix=/usr/local/i686-w64-mingw32 \
-          --with-fake-glib \
-          ${{ inputs.use_zlib == false && '--without-zlib' || '' }} \
-          ${{ inputs.use_bzip2 == false && '--without-bzip2' || '' }} \
-          ${{ inputs.use_libgcrypt == false && '--without-libgcrypt' || '' }} \
-          --with-wav-backend=pcm \
-          | tee ./configure.out
+      - name: Autogen
+        run: ./autogen.sh
 
-      - name: (8) Verify output from configure
+      - name: Configure for Windows (fake glib)
         run: |
-          cd ${GITHUB_WORKSPACE}
-          
+          set -eo pipefail
+          export PATH="/opt/fuse/bin:$PATH"
+          export PKG_CONFIG_PATH="/opt/fuse/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          ./configure --prefix=/opt/fuse --with-fake-glib --with-wav-backend=pcm \
+            ${{ inputs.use_zlib == false && '--without-zlib' || '' }} \
+            ${{ inputs.use_bzip2 == false && '--without-bzip2' || '' }} \
+            ${{ inputs.use_libgcrypt == false && '--without-libgcrypt' || '' }} \
+            2>&1 | tee configure.out
           .github/scripts/in_config.sh "libspectrum is ready to be compiled"
           .github/scripts/in_config.sh "zlib support: ${{ inputs.use_zlib && 'yes' || 'no' }}"
           .github/scripts/in_config.sh "bzip2 support: ${{ inputs.use_bzip2 && 'yes' || 'no' }}"
@@ -167,76 +100,25 @@ jobs:
           .github/scripts/in_config.sh "selected WAV backend: pcm"
           .github/scripts/in_config.sh "Internal GLib replacement: yes"
 
-      - name: (9) Make
+      - name: Build, test and install
         run: |
-          cd ${GITHUB_WORKSPACE}
-          
-          echo "Running make .."
-          make
-
-      - name: (10) Install
-        run: |
-          cd ${GITHUB_WORKSPACE}
-          
-          echo "Running make install-strip .."
+          set -e
+          export PATH="/opt/fuse/bin:$PATH"
+          make -j2
+          make check
           make install-strip
 
-      - name: (11) Copy dependency dlls
+      - name: Stage native runtime dependencies and package library
         run: |
-          cd ${GITHUB_WORKSPACE}
-          
-          echo "Copying mandatory dependency dlls.."
-          cp -f ${CYGWIN_LIBDIR}libgcc_s_sjlj-1.dll .
-          cp -f ${CYGWIN_LIBDIR}libwinpthread-1.dll .
-          cp -f ${CYGWIN_LIBDIR}libgpg-error-0.dll .
-          cp -f ${CYGWIN_LIBDIR}libstdc++-6.dll .
-          
-          echo "Copying optional dependency dlls.."
-          ${{ inputs.use_zlib         && 'cp -f ${CYGWIN_LIBDIR}zlib1.dll .'          || ''}}
-          ${{ inputs.use_bzip2        && 'cp -f ${CYGWIN_LIBDIR}libbz2-1.dll .'       || ''}}
-          ${{ inputs.use_libgcrypt    && 'cp -f ${CYGWIN_LIBDIR}libgcrypt-20.dll .'   || ''}}
-          
-          echo "Copying own dll.."
-          cp -f .libs/libspectrum-*.dll .
-          
-      - name: (12) Run tests
-        id: run-tests
-        run: |
-          cd ${GITHUB_WORKSPACE}
-          
-          echo "Building and running tests with live progress .."
-          make test/test.exe
-          # Bypass the Libtool launcher, retaining the source working directory
-          # so that relative test fixture paths continue to work.
-          if test -f test/.libs/lt-test.exe; then
-            test_executable=test/.libs/lt-test.exe
-          elif test -f test/.libs/test.exe; then
-            test_executable=test/.libs/test.exe
-          else
-            # Static test builds produce the real executable here, without
-            # a Libtool launcher or an executable in test/.libs/.
-            test_executable=test/test.exe
-          fi
-          export PATH="$PWD/.libs:$PWD:/usr/local/i686-w64-mingw32/bin:${CYGWIN_LIBDIR}:$PATH"
-          echo "Launching $test_executable directly .."
-          "$test_executable"
+          set -e
+          bash .github/scripts/check_win32_dll_deps.sh /opt/fuse/bin
+          mkdir -p /opt/fuse/share/libspectrum
+          pacman -Q > /opt/fuse/share/libspectrum/msys2-packages.txt
+          cp COPYING /opt/fuse/share/libspectrum/COPYING
+          tar -cvf libspectrum-installed-windows.tar -C /opt/fuse .
 
-      - name: (13) Pack installed library files
-        # Need to pack files to maintain permissions
-        run: |
-          cd ${GITHUB_WORKSPACE}
-          
-          tar -cvf \
-          libspectrum-installed-windows.tar \
-          -C /usr/local/i686-w64-mingw32/ .
-
-      - name: (14) Upload generated tar file
+      - name: Upload generated tar file
         uses: actions/upload-artifact@v7
-        with: 
+        with:
           name: libspectrum-installed-windows-${{ inputs.key }}
-          path: |
-            libspectrum-installed-windows.tar
-
-      - name: (15) Finish
-        run: |
-          echo "🍏 Finishing with status ${{ job.status }}."
+          path: ${{ inputs.path || '.' }}/libspectrum-installed-windows.tar

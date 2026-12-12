@@ -1,4 +1,4 @@
-libspectrum 1.8.0
+libspectrum 1.9.0
 =================
 
 libspectrum is a fairly simple library designed to make the handling
@@ -49,6 +49,206 @@ WAV file input is always supported. LIBSPECTRUM_SUPPORTS_WAV is defined
 and non-zero in every build.
 LIBSPECTRUM_SUPPORTS_AUDIOFILE is a deprecated compatibility alias;
 use LIBSPECTRUM_SUPPORTS_WAV.
+
+Regular-file filesystem
+=======================
+
+libspectrum owns one process-wide synchronous regular-file namespace. It is
+usable before libspectrum_init and after libspectrum_end; neither function
+changes the filesystem selection or closes its handles. Native IO is the
+default. A platform can select a custom implementation once, before first
+filesystem use. Otherwise first use permanently selects native IO. Fuse and
+other clients use this same interface, not a separate backend registry.
+
+LIBSPECTRUM_SUPPORTS_FILESYSTEM is defined as 1 when this interface is present.
+The installed header exports the constant libspectrum_fs operations table.
+Its entries are checked library wrappers, not backend functions. Copy it
+locally for readable multi-operation code:
+
+  const libspectrum_fs_operations ls_fs = libspectrum_fs;
+  libspectrum_fs_handle *stream = NULL;
+  libspectrum_error error;
+  unsigned char header[16];
+
+  error = ls_fs.open(name, LIBSPECTRUM_FS_READ, &stream);
+  if(error) return error;
+  error = ls_fs.read_exact(stream, header, sizeof(header));
+  {
+    libspectrum_error close_error = ls_fs.close(stream);
+    if(!error) error = close_error;
+  }
+  return error;
+
+Every copied operations table uses the same permanently selected filesystem.
+Copying this table does not select an implementation or perform any IO.
+Handles are opaque library-owned objects, not FILEs, native descriptors or
+libspectrum_file encoded-data descriptors. Open initializes its output to NULL.
+Close must be called exactly once and consumes the handle even on failure.
+
+Open modes are LIBSPECTRUM_FS_READ (existing), LIBSPECTRUM_FS_WRITE
+(create/truncate), LIBSPECTRUM_FS_READ_WRITE (existing, rb+ semantics), and
+LIBSPECTRUM_FS_APPEND (create, every write appends). There are no mode strings
+in the shared interface. The built-in filesystem validates READ and READ_WRITE
+opens on Windows and on platforms with POSIX descriptor validation. The POSIX
+path opens nonblocking, checks the opened descriptor, then restores blocking
+I/O. Symlinks to regular files are accepted. Other platforms use stdio directly
+for both modes, without guaranteed rejection of special files or protection
+against blocking at open. The exists operation checks presence only.
+
+read/write take a requested byte count and a transferred-count output. Counts
+are initialized to zero before the backend call and validated against the
+request, including on failure. A short successful transfer is progress, zero success
+is EOF or stalled output, and a nonzero error remains an error even after
+partial transfer. Never retry an error as if it were a short success.
+read_exact/write_exact loop only successful nonzero progress and fail on EOF,
+stall or any error. They do not report an exact operation as successful after
+an error. Successful zero-byte exact operations do not invoke the backend.
+
+length/tell use nonnegative signed 64-bit byte lengths/positions and set their
+output to -1 on failure. length preserves position (native stdio may flush
+buffered output while querying). seek takes a signed 64-bit offset and
+LIBSPECTRUM_FS_START, LIBSPECTRUM_FS_CURRENT or LIBSPECTRUM_FS_END. Start-relative
+negative positions and invalid origins are rejected. Backends must reject
+arithmetic overflow and positions they cannot represent, never truncate them.
+Native IO uses 64-bit Windows or off_t seeks where available; limited native
+platforms explicitly reject unsupported offsets. flush and close both report
+errors; flushing does not promise durable storage.
+
+exists and writable initialize their boolean output to false, including on
+failure. exists succeeds with false for a missing name. writable queries an
+existing logical file's permission without opening or truncating it; missing
+files are errors, and false is a valid permission result. unlink removes a file
+or symlink without removing the symlink's target. Both built-in and custom
+implementations must reject directories. These operations never probe a native
+name behind a custom backend. Backend failures are authoritative; errno is
+diagnostic only.
+
+Native Windows writable checks the read-only attribute and uses the file's
+owner/group/DACL security descriptor with AccessCheck for GENERIC_WRITE. It
+uses the thread impersonation identity if present, otherwise the process
+identity. Attribute, security-descriptor and token-query failures are errors,
+not assumed permission grants. This requires Advapi32 (also included in the
+pkg-config static link dependencies). Narrow paths use the native fopen
+convention. No write-open or truncation is used for the query.
+Permission queries are advisory, not promises that a later write will succeed:
+permissions can change, and sharing locks, storage failures, remote server
+policy and other restrictions can still prevent writes.
+
+Select with libspectrum_fs_install(&backend, userdata), once and before any
+filesystem operation. The backend table is copied, so it may be transient.
+Userdata is borrowed and must remain valid for all subsequent filesystem use,
+including shutdown and the last close. Backend functions receive userdata
+first; operations on an open file receive the private handle second. open
+returns that handle through void **; NULL denotes failed open. If a failed
+open supplies a non-NULL handle, the library closes it once. Backend functions
+return libspectrum_error (NONE is success) and must obey the transfer, query
+and consuming-close rules above. Names and buffers are
+borrowed only for the synchronous call; retained filenames remain logical
+names, owned by the retaining codec objects.
+
+All backend functions except exists/unlink/writable are required. Incomplete
+tables are rejected without consuming the selection opportunity. Missing optional
+operations fail with LIBSPECTRUM_ERROR_INVALID; missing writable never means
+writable. Contract violations also return LIBSPECTRUM_ERROR_INVALID. Other
+failures return a nonzero libspectrum_error; callers must not decide success
+using errno.
+
+Selection is permanent: a second successful selection is never allowed, even
+before opening a file or after every file has closed. Any filesystem operation,
+including a failed operation or namespace query, fixes the default if a custom
+implementation has not been selected. There is no reset or runtime replacement
+API, and failures never cause fallback to native IO. libspectrum_init/end do
+not select or change the implementation. Tests requiring different selections
+must run in separate processes.
+
+Configuration and all IO must be serialized by the owner thread. There is no
+concurrent-use guarantee. Do not recursively operate on or close the same handle
+from a backend function.
+
+Generic file loading, IDE/MMC backing and WAV filename IO use this namespace.
+WAV output with a NULL name intentionally writes native stdout, never passing
+stdout to backend functions. The WAV writer declares its frame count up front
+and writes its header once.
+IDE commit retains failed cache entries but returns success; eject ignores
+close errors and discards the cache. Commit does not guarantee durable storage.
+
+Directory browsing, environment/search paths, devices, asynchronous IO and
+media admission/save policy are not part of this interface. See
+test/filesystem.c for the non-stdio RAM backend and failure/lifetime tests.
+
+Raw PCM WAV I/O
+===============
+
+LIBSPECTRUM_SUPPORTS_WAV_PCM_IO is defined as 1 when the public raw WAV
+reader/writer API is available. Consumers should test this feature macro
+(and check for libspectrum_wav_writer_open when configuring linkage), rather
+than relying on LIBSPECTRUM_SUPPORTS_WAV, which predates this API.
+
+libspectrum_wav_reader_open(&reader, filename, &sample_rate, &frame_count)
+opens a seekable file and returns its original integer sample rate and mono
+output frame count. filename must not be NULL. The public reader uses the
+portable PCM decoder on every platform, independently of --with-wav-backend.
+It supports little-endian RIFF/WAVE integer PCM: unsigned 8-bit and signed
+16/24/32-bit, any nonzero channel count. Extensible PCM is supported only with
+the PCM GUID and full-width valid bits; channel masks are ignored. Float,
+compressed audio, RIFX and RF64 are not supported. Unknown chunks (including
+metadata) and even-boundary chunk padding are handled. Duplicate fmt/data
+chunks, partial frames and declared chunks outside the file are rejected.
+Empty audio is valid here (but remains invalid for WAV-to-tape loading).
+Seeking uses C long offsets, so large files can exceed the host seek range.
+
+libspectrum_wav_reader_read(reader, samples, frames, &frames_read) returns
+native signed 16-bit mono values without resampling. Unsigned 8-bit values
+are centred at 128 and multiplied by 256. Signed 24/32-bit values are reduced
+to their high 16 bits (floor toward negative infinity). Each channel is
+quantized first, then channels are averaged equally, truncating toward zero.
+There is no dithering, channel weighting or normalization. The caller owns
+the sample buffer and must provide space for frames values. EOF is success
+with a short read, including zero frames on subsequent calls. Truncated
+or malformed declared audio is an error, not EOF. frames_read is initialized
+to zero and counts completed frames even on a decoding error; after an I/O
+error close the handle rather than retrying.
+
+libspectrum_wav_writer_open(&writer, filename, sample_rate, format, frame_count)
+outputs mono unsigned 8-bit (LIBSPECTRUM_WAV_SAMPLE_UNSIGNED_8) or signed
+16-bit (LIBSPECTRUM_WAV_SAMPLE_SIGNED_16) PCM. The exact frame count must be
+known up front. The sample and byte rates must fit the WAV header, and the
+RIFF length, including the data pad byte, must fit an unsigned 32-bit integer.
+No RF64 or unknown-length output is provided. A non-NULL filename is opened
+in binary write mode; NULL selects stdout. Output need not be seekable.
+On Windows stdout is switched to binary mode and its previous mode restored
+on close. The caller must serialize access to stdout while a writer uses it.
+The library does not reject terminals or change the process SIGPIPE policy.
+
+libspectrum_wav_writer_write(writer, samples, frames) accepts caller-owned
+unsigned bytes or native-endian libspectrum_signed_word values, according to
+the selected format; output is always little-endian. It accepts all requested
+frames or returns an error (a failed write may already have emitted bytes).
+Writing beyond the declared count is an error. After any write failure only
+close is supported, not retry. A zero-frame write may use a NULL buffer.
+
+Both opens leave the output handle NULL on failure. All non-handle output
+pointers are required; sample buffers may be NULL only for zero-frame calls.
+All functions return LIBSPECTRUM_ERROR_NONE on success; unsupported encodings
+return UNKNOWN, malformed input CORRUPT, and invalid API arguments INVALID.
+Native writer I/O failures return UNKNOWN; custom writer I/O can propagate
+backend errors. Missing frames at close return INVALID.
+Reader stream/seek failures return LOGIC or UNKNOWN. The usual libspectrum
+allocator policy applies. Metadata outputs from a failed open must not be used.
+
+libspectrum_wav_reader_close(reader) and libspectrum_wav_writer_close(writer)
+always release the handle, even on failure; NULL close is a successful no-op.
+The library owns opened files but never closes stdout. Writer close detects
+missing frames, emits required zero padding on complete output, closes owned
+files or flushes stdout, and reports output/flush errors. Failed output is
+not removed. Close must be checked: successful writes can still fail during
+buffer flushing. Never use a handle after close.
+
+WAV-to-tape loading uses the configured backend. The optional
+macOS backend uses Core Audio conversion, so its accepted encodings and
+quantization need not match the public reader. It is not used by this API.
+Both configured readers use the shared filesystem, including Core Audio's
+byte-read and size functions; neither reopens logical names through native IO.
 
 Compression helpers
 ===================
@@ -397,6 +597,7 @@ LIBSPECTRUM_ID_SNAPSHOT_SZX     A .szx snapshot (as used by Spectaculator)
 LIBSPECTRUM_ID_SNAPSHOT_Z80	A .z80 snapshot
 LIBSPECTRUM_ID_SNAPSHOT_ZXS	A .zxs snapshot (as used by zx32)
 LIBSPECTRUM_ID_SNAPSHOT_DSNAP   A .S snapshot (as used by D40/D80)
+LIBSPECTRUM_ID_SNAPSHOT_EZX     A .ezx snapshot (as used by EmuZWin, read only)
 
 LIBSPECTRUM_ID_TAPE_CSW		A .csw tape image
 LIBSPECTRUM_ID_TAPE_TAP		A `normal' (Z80-style) .tap tape image
@@ -1087,6 +1288,22 @@ is `LIBSPECTRUM_ID_UNKNOWN', guess the file format via
 identification process and can be set to NULL (or anything else) if
 `type' is not `LIBSPECTRUM_ID_UNKNOWN'. Snapshots compressed with
 bzip2 or gzip will be automatically and transparently decompressed.
+
+The read-only EmuZWin EZX reader restores CPU, RAM, embedded ROMs, AY,
+border/MIC and ROM-paging state. It also reads standard joystick assignments,
+7FFD/1FFD port values, additional RAM banks and Beta paging/seek direction.
+Additional banks and port values do not determine an extended machine model;
+machine selection remains based on the 48K lock and frame timing. Custom
+joystick bindings, axis inversion, embedded media, text/debugger metadata and
+ambiguous +D/Disciple controller state are not restored. EZX disk-operation
+coordinates are not treated as WD1793 register values. Joystick counts are
+masked with 3, matching EmuZWin's loader: the writer can store the Windows
+driver's supported slot count instead of the documented 0..2. A masked count
+of 3 is ignored; 0 clears the joystick setup. All chunk lengths and headers
+are strictly checked, including ignored tape and graphics data. Compressed
+files ("EZX") hold one or more blocks up to the end of the file, each a 32-bit
+length and an independent NRV2E stream of at most 512 KiB unpacked; the blocks
+are concatenated, with a 16 MiB aggregate resource limit.
 
 libspectrum_error
 libspectrum_snap_write( libspectrum_byte **buffer, size_t *length,

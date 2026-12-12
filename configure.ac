@@ -20,11 +20,11 @@ dnl
 dnl E-mail: philip-fuse@shadowmagic.org.uk
 
 dnl Package version
-m4_define([libspectrum_version], [1.8.0])
+m4_define([libspectrum_version], [1.9.0])
 
 dnl Product full version
 m4_define([libspectrum_major_version], [1])
-m4_define([libspectrum_minor_version], [8])
+m4_define([libspectrum_minor_version], [9])
 m4_define([libspectrum_micro_version], [0])
 m4_define([libspectrum_nano_version],  [0])
 m4_define([libspectrum_full_version],
@@ -69,6 +69,7 @@ AC_DEFINE([LIBSPECTRUM_COPYRIGHT], [libspectrum_copyright],
 
 dnl Checks for programs.
 AC_PROG_CC
+AC_SYS_LARGEFILE
 AC_MSG_CHECKING([whether $CC supports C11 or later])
 AC_COMPILE_IFELSE(
   [AC_LANG_SOURCE([[
@@ -96,13 +97,15 @@ AC_PATH_PROG(PERL, perl)
 AC_SUBST(PERL)
 
 dnl Checks for header files.
-AC_CHECK_HEADERS(stdint.h strings.h unistd.h)
+AC_CHECK_HEADERS(fcntl.h stdint.h strings.h unistd.h)
 
 dnl Check for host specific programs
 WINDRES_OBJ=
 WINDRES_LDFLAGS=
+FILESYSTEM_LIBADD=
 case "$host_os" in
-  mingw32*)
+  mingw*)
+    FILESYSTEM_LIBADD="-ladvapi32"
     AC_CHECK_TOOL([WINDRES], [windres], [no])
     if test "$WINDRES" != no; then
       WINDRES_OBJ="windres.o"
@@ -113,12 +116,14 @@ case "$host_os" in
 esac
 AC_SUBST(WINDRES_OBJ)
 AC_SUBST(WINDRES_LDFLAGS)
+AC_SUBST(FILESYSTEM_LIBADD)
 
 dnl Check for big endianness
 AC_C_BIGENDIAN
 
 dnl Check for functions
-AC_CHECK_FUNCS(_snprintf _stricmp _strnicmp snprintf strcasecmp strncasecmp)
+AC_CHECK_FUNCS(_snprintf _stricmp _strnicmp snprintf strcasecmp strncasecmp fseeko ftello access)
+AC_CHECK_FUNCS(open fstat fcntl fdopen close unlink symlink mkdir rmdir mkfifo fork alarm waitpid)
 
 dnl Allow the user to say that various libraries are in one place
 AC_ARG_WITH(local-prefix,
@@ -155,6 +160,11 @@ extern size_t iconv( iconv_t, char **, size_t *, char **, size_t * );]], [[]])],
 ])
 AC_SUBST([ICONV_LIBS])
 
+dnl Private dependencies of the static archive. Prefer pkg-config metadata
+dnl where available so consumers also get transitive static dependencies.
+LIBSPECTRUM_REQUIRES_PRIVATE=
+LIBSPECTRUM_PRIVATE_LIBS="-lm"
+
 dnl Check whether to use zlib (the UNIX version is called z, Win32 zdll)
 AC_MSG_CHECKING(whether to use zlib)
 AC_ARG_WITH(zlib,
@@ -164,13 +174,21 @@ zlib=yes)
 AC_MSG_RESULT($zlib)
 have_zlib="no"
 if test "$zlib" = yes; then
-  AC_CHECK_HEADERS(
-    zlib.h,
-    [AC_SEARCH_LIBS(compress2, z zdll)
-     have_zlib="yes"]
-  )
+  AC_CHECK_HEADER([zlib.h], [
+    AC_SEARCH_LIBS([compress2], [z zdll], [
+      have_zlib=yes
+      AC_DEFINE([HAVE_ZLIB_H], [1], [Define if zlib is available.])
+      PKG_CHECK_EXISTS([zlib], [
+        LIBSPECTRUM_REQUIRES_PRIVATE="$LIBSPECTRUM_REQUIRES_PRIVATE zlib"
+      ], [
+        AS_IF([test "$ac_cv_search_compress2" != "none required"], [
+          LIBSPECTRUM_PRIVATE_LIBS="$LIBSPECTRUM_PRIVATE_LIBS $ac_cv_search_compress2"
+        ])
+      ])
+    ])
+  ])
 fi
-AM_CONDITIONAL([HAVE_ZLIB], [test "$ac_cv_header_zlib_h" = yes])
+AM_CONDITIONAL([HAVE_ZLIB], [test "$have_zlib" = yes])
 
 dnl Check whether to use libgcrypt
 AC_MSG_CHECKING(whether to use libgcrypt)
@@ -181,9 +199,36 @@ libgcrypt=yes)
 AC_MSG_RESULT($libgcrypt)
 have_libgcrypt="no"
 if test "$libgcrypt" = yes; then
-  AC_CHECK_HEADERS(gcrypt.h,
-  [LIBS="$LIBS -lgcrypt"
-   have_libgcrypt="yes"])
+  PKG_CHECK_MODULES([GCRYPT], [libgcrypt], [
+    :
+  ], [
+    AC_PATH_TOOL([LIBGCRYPT_CONFIG], [libgcrypt-config], [no])
+    AS_IF([test "$LIBGCRYPT_CONFIG" != no], [
+      GCRYPT_CFLAGS=`$LIBGCRYPT_CONFIG --cflags`
+      GCRYPT_LIBS=`$LIBGCRYPT_CONFIG --libs`
+    ], [GCRYPT_LIBS="-lgcrypt"])
+  ])
+  save_CPPFLAGS="$CPPFLAGS"
+  save_LIBS="$LIBS"
+  CPPFLAGS="$CPPFLAGS $GCRYPT_CFLAGS"
+  LIBS="$GCRYPT_LIBS $LIBS"
+  AC_CHECK_HEADER([gcrypt.h], [
+    AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <gcrypt.h>]],
+      [[gcry_check_version(0);]])], [
+      have_libgcrypt=yes
+      AC_DEFINE([HAVE_GCRYPT_H], [1], [Define if libgcrypt is available.])
+    ])
+  ])
+  AS_IF([test "$have_libgcrypt" = yes], [
+    PKG_CHECK_EXISTS([libgcrypt], [
+      LIBSPECTRUM_REQUIRES_PRIVATE="$LIBSPECTRUM_REQUIRES_PRIVATE libgcrypt"
+    ], [
+      LIBSPECTRUM_PRIVATE_LIBS="$LIBSPECTRUM_PRIVATE_LIBS $GCRYPT_LIBS"
+    ])
+  ], [
+    CPPFLAGS="$save_CPPFLAGS"
+    LIBS="$save_LIBS"
+  ])
 fi
 
 dnl Check whether to use libbz2 (1.0 or greater)
@@ -195,11 +240,18 @@ bzip2=yes)
 AC_MSG_RESULT($bzip2)
 have_bzip2="no"
 if test "$bzip2" = yes; then
-  AC_CHECK_HEADER(
-    bzlib.h,
-    [AC_CHECK_LIB(bz2,BZ2_bzDecompressInit)
-     have_bzip2="yes"]
-  )
+  AC_CHECK_HEADER([bzlib.h], [
+    AC_CHECK_LIB([bz2], [BZ2_bzDecompressInit], [
+      LIBS="-lbz2 $LIBS"
+      have_bzip2=yes
+      AC_DEFINE([HAVE_LIBBZ2], [1], [Define if libbz2 is available.])
+      PKG_CHECK_EXISTS([bzip2], [
+        LIBSPECTRUM_REQUIRES_PRIVATE="$LIBSPECTRUM_REQUIRES_PRIVATE bzip2"
+      ], [
+        LIBSPECTRUM_PRIVATE_LIBS="$LIBSPECTRUM_PRIVATE_LIBS -lbz2"
+      ])
+    ])
+  ])
 fi
 
 dnl Either find GLib or use the replacement
@@ -213,7 +265,8 @@ AS_IF([test "$myglib" = no], [
   PKG_CHECK_MODULES(
     GLIB,
     glib-2.0,
-    AC_DEFINE([HAVE_LIB_GLIB], 1, [Defined if we've got GLib]),
+    [AC_DEFINE([HAVE_LIB_GLIB], 1, [Defined if we've got GLib])
+     LIBSPECTRUM_REQUIRES_PRIVATE="$LIBSPECTRUM_REQUIRES_PRIVATE glib-2.0"],
     AC_MSG_ERROR([GLib not found])
   )
 ])
@@ -237,6 +290,8 @@ AS_IF([test "$myglib" = yes], [
 ])
 
 AM_CONDITIONAL(USE_MYGLIB, test "$myglib" = yes)
+AC_SUBST([LIBSPECTRUM_REQUIRES_PRIVATE])
+AC_SUBST([LIBSPECTRUM_PRIVATE_LIBS])
 
 dnl If it appears we're using gcc as our compiler, turn on warnings
 if test "$ac_cv_c_compiler_gnu" = yes; then

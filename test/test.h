@@ -71,6 +71,7 @@ typedef enum test_return_t {
 } test_return_t;
 
 test_return_t read_portable_wav_formats( void );
+test_return_t write_pcm_wav( void );
 
 typedef struct test_edge_sequence_t {
 
@@ -93,6 +94,15 @@ test_return_t writing_empty_tap_file( void );
 test_return_t invalid_compressed_file_1( void );
 test_return_t invalid_compressed_file_2( void );
 test_return_t pointer_wraparound_in_szx_file( void );
+test_return_t reading_ezx_bounds( void );
+test_return_t reading_ezx_fixed_state( void );
+test_return_t reading_ezx_chunks( void );
+test_return_t reading_ezx_invalid_chunks( void );
+test_return_t reading_ezx_compatibility_state( void );
+test_return_t reading_ezx_joystick_count_mask( void );
+test_return_t reading_ezx_blocks( void );
+test_return_t reading_ezx_block_boundaries( void );
+test_return_t reading_ezx_block_limits( void );
 test_return_t invalid_tzx_gdb( void );
 test_return_t empty_tzx_drb( void );
 test_return_t invalid_tzx_archive_info_block( void );
