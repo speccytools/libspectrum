@@ -1415,6 +1415,9 @@ libspectrum_mmc_eject( libspectrum_mmc_card *card );
 LIBSPECTRUM_API void
 libspectrum_mmc_reset( libspectrum_mmc_card *card );
 
+LIBSPECTRUM_API void
+libspectrum_mmc_deselect( libspectrum_mmc_card *card );
+
 LIBSPECTRUM_API int
 libspectrum_mmc_dirty( libspectrum_mmc_card *card );
 
