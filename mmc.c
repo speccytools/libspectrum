@@ -219,6 +219,14 @@ libspectrum_mmc_reset( libspectrum_mmc_card *card )
   card->erase_block_end = 0;
 }
 
+void
+libspectrum_mmc_deselect( libspectrum_mmc_card *card )
+{
+  card->command_state = WAITING_FOR_COMMAND;
+  card->response_buffer_next = card->response_buffer;
+  card->response_buffer_end = card->response_buffer;
+}
+
 int
 libspectrum_mmc_dirty( libspectrum_mmc_card *card )
 {

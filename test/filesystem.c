@@ -344,6 +344,22 @@ filesystem_codecs(void)
   libspectrum_mmc_read(mmc);
   libspectrum_mmc_commit(mmc);
   REQUIRE(r.bytes[128 + 512] == 0x3c && r.bytes[128 + 1023] == 0x3c);
+  /* Deselecting the card discards an incomplete block. */
+  REQUIRE(!mmc_command(mmc, 24, 1));
+  libspectrum_mmc_write(mmc, 0xfe);
+  for(i = 0; i < 511; i++) libspectrum_mmc_write(mmc, 0xff);
+  libspectrum_mmc_deselect(mmc);
+  for(i = 0; i < 3; i++) libspectrum_mmc_write(mmc, 0xff);
+  REQUIRE(!libspectrum_mmc_dirty(mmc));
+  /* Deselecting the card discards an incomplete command. */
+  libspectrum_mmc_write(mmc, 0x40 | 17);
+  libspectrum_mmc_deselect(mmc);
+  REQUIRE(!mmc_command(mmc, 17, 1));
+  REQUIRE(libspectrum_mmc_read(mmc) == 0xfe);
+  REQUIRE(libspectrum_mmc_read(mmc) == 0x3c);
+  /* Deselecting the card discards an unread response. */
+  libspectrum_mmc_deselect(mmc);
+  REQUIRE(libspectrum_mmc_read(mmc) == 0xff);
   libspectrum_mmc_eject(mmc);
   libspectrum_mmc_free(mmc); mmc = NULL;
   /* Packed 256-byte sectors, non-default HDF data offset. */

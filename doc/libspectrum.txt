@@ -2790,7 +2790,14 @@ to the image will be lost unless `libspectrum_mmc_commit' is called first.
 void
 libspectrum_mmc_reset( libspectrum_mmc_card *card )
 
-Reset the card `card'.
+Cycle the power of the card `card', which leaves it uninitialized.
+
+void
+libspectrum_mmc_deselect( libspectrum_mmc_card *card )
+
+Deassert the chip select signal of `card'. This ends the current transaction: an
+incomplete command or data block is discarded, along with any unread response.
+The card keeps its initialization state.
 
 int
 libspectrum_mmc_dirty( libspectrum_mmc_card *card )
